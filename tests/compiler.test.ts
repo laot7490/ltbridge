@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { buildSync } from "esbuild";
 
-test("compiles a fresh catalog without writing module metadata", (t) => {
+test("compiles a fresh catalog without changing bootstrap metadata on disk", (t) => {
 	const root = process.cwd();
 	const fixture = tempDirectory(t, "ltbridge-compiler-");
 	fs.cpSync(path.join(root, "modules"), path.join(fixture, "modules"), { recursive: true });

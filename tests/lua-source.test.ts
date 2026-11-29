@@ -4,12 +4,6 @@ import { stripLuaSource } from "../src/lua/source";
 import { transformLtassertStatements } from "../src/lua/transform";
 import { applyBuildConstants } from "../src/lua/constants";
 
-test("treats mismatched long-string delimiters as literal text", () => {
-	const source = 'local doc = [=[ A ]] LT.Notify.Send("text") -- keep ]=]\nreturn doc';
-	assert.equal(stripLuaSource(source, "strip-comments"), source);
-	assert.ok(!stripLuaSource(source, "mask-for-scan").includes("LT.Notify"));
-});
-
 test("replaces build constants without changing Lua literals", () => {
 	const literal = `local text = [=[__LT_VERSION = 'old' and __LT_DISABLE_DEBUG = true]=]`;
 	const code = `${literal}\nlocal __LT_VERSION = 'old'\nlocal __LT_DISABLE_DEBUG = true`;
@@ -28,6 +22,7 @@ test("only wraps standalone ltassert calls", () => {
 	const chained = "ltassert(ok)\n-- another argument list\n()";
 	assert.equal(transformLtassertStatements(chained), chained);
 	assert.equal(transformLtassertStatements("  ltassert(true)"), "  if not ltassert(true) then return false end");
+	assert.equal(transformLtassertStatements("ltassert (false)"), "if not ltassert(false) then return false end");
 	assert.equal(
 		transformLtassertStatements('local message = "ready"\nltassert(ok)'),
 		'local message = "ready"\nif not ltassert(ok) then return false end',
@@ -36,18 +31,17 @@ test("only wraps standalone ltassert calls", () => {
 	assert.equal(transformLtassertStatements(callback), "run(function()\n  if not ltassert(true) then return false end\nend)");
 });
 
-test("masks CfxLua hashes and transforms spaced standalone assertions", () => {
+test("preserves CfxLua hashes in source and masks them for scanning", () => {
 	const source = "return `LT.Notify`";
 	assert.equal(stripLuaSource(source, "strip-comments"), source);
 	assert.doesNotMatch(stripLuaSource(source, "mask-for-scan"), /LT\.Notify/);
-	assert.equal(transformLtassertStatements("ltassert (false)"), "if not ltassert(false) then return false end");
 });
 
 test("strips comments or masks literals while preserving scan offsets", () => {
-	const source = "  local x = [=[text ]] -- keep]=] -- gone\r\n--[==[outer\r\ninner]==]\r\nreturn x  ";
-	assert.equal(stripLuaSource(source, "strip-comments"), "local x = [=[text ]] -- keep]=]  \r\n \r\n \r\nreturn x");
+	const source = "  local x = [=[text ]] LT.Notify -- keep]=] -- gone\r\n--[==[outer\r\ninner]==]\r\nreturn x  ";
+	assert.equal(stripLuaSource(source, "strip-comments"), "local x = [=[text ]] LT.Notify -- keep]=]  \r\n \r\n \r\nreturn x");
 	assert.equal(
 		stripLuaSource(source, "mask-for-scan"),
-		"  local x =                              \r\n           \r\n         \r\nreturn x  ",
+		"  local x =" + " ".repeat(40) + "\r\n           \r\n         \r\nreturn x  ",
 	);
 });

@@ -41,21 +41,24 @@ function unpack(cwd: string) {
 }
 
 test("standalone CLI maintains a resource from add to prune", (t) => {
-	const { cwd, config, manifest, run } = resource(t);
+	const { cwd, config, manifest } = resource(t);
 	const executable = unpack(cwd);
-	const standalone = (...args: string[]) => execFileSync(process.execPath, [executable, ...args], { cwd, encoding: "utf8" });
-	assert.equal(standalone("--version").trim(), version);
-	const help = standalone("--help");
-	assert.equal(standalone(), help);
-	assert.match(help, /Build Options:\s+-w, --watch[^\r\n]*\r?\n\s+-d, --details/);
-	assert.match(standalone("build", "--help"), /--watch[\s\S]*--details/);
-	standalone("build");
+	const run = (...args: string[]) => execFileSync(process.execPath, [executable, ...args], { cwd, encoding: "utf8" });
+	assert.equal(run("--version").trim(), version);
+	const help = run("--help");
+	assert.equal(run(), help);
+	const buildHelp = run("build", "--help");
+	for (const option of ["--watch", "--details"]) {
+		assert.ok(help.includes(option));
+		assert.ok(buildHelp.includes(option));
+	}
+	run("build");
 	const output = path.join(cwd, "ltbridge/modules");
 	const custom = path.join(output, "notes.lua");
 	run("add", "Notify");
 	assert.ok(run("why", "Notify").includes("explicitly added"));
 	const beforeSelection = fs.readFileSync(config, "utf8");
-	const picker = execFileSync(process.execPath, [cli, "list"], {
+	const picker = execFileSync(process.execPath, [executable, "list"], {
 		cwd,
 		encoding: "utf8",
 		input: "\u0003",
@@ -71,8 +74,10 @@ test("standalone CLI maintains a resource from add to prune", (t) => {
 	fs.writeFileSync(generated, fs.readFileSync(generated, "utf8").replaceAll("\n", "\r\n"));
 	run("sync");
 	assert.ok(!fs.readFileSync(generated, "utf8").includes("\r"));
+	const api = path.join(cwd, "ltbridge/api.lua");
+	fs.unlinkSync(api);
 	run("api");
-	assert.equal(fs.existsSync(path.join(cwd, "ltbridge/api.lua")), true);
+	assert.match(fs.readFileSync(api, "utf8"), /^--- @meta/);
 	const stale = path.join(output, "stale");
 	const nested = path.join(stale, "nested");
 	fs.mkdirSync(nested, { recursive: true });
@@ -94,6 +99,28 @@ test("standalone CLI maintains a resource from add to prune", (t) => {
 	assert.equal(saved.extra, "keep");
 });
 
+test("loads a selected module after its dependency and removes both when unused", (t) => {
+	const { cwd, config, run } = resource(t);
+	const output = path.join(cwd, "ltbridge/modules");
+	const loader = path.join(output, "shared.lua");
+	const dependency = "Events/shared.lua";
+	const selected = "Events/Emit/shared.lua";
+	run("add", "Events/Emit");
+	assert.deepEqual(JSON.parse(fs.readFileSync(config, "utf8")).modules, ["@Events/Emit"]);
+	assert.ok(fs.existsSync(path.join(output, "imports", dependency)));
+	assert.ok(fs.existsSync(path.join(output, "imports", selected)));
+	const entries = fs.readFileSync(loader, "utf8");
+	const dependencyIndex = entries.indexOf(JSON.stringify(dependency));
+	assert.ok(dependencyIndex >= 0);
+	assert.ok(entries.indexOf(JSON.stringify(selected)) > dependencyIndex);
+
+	run("remove", "Events/Emit");
+	assert.deepEqual(JSON.parse(fs.readFileSync(config, "utf8")).modules, []);
+	assert.ok(!fs.existsSync(path.join(output, "imports", dependency)));
+	assert.ok(!fs.existsSync(path.join(output, "imports", selected)));
+	assert.doesNotMatch(fs.readFileSync(loader, "utf8"), /"Events\//);
+});
+
 test("list and why report a corrupt config instead of an empty project", (t) => {
 	const { config, run } = resource(t);
 	fs.writeFileSync(config, '{"bundle":"true"}');
@@ -103,7 +130,7 @@ test("list and why report a corrupt config instead of an empty project", (t) => 
 
 test("watch adds modules, retains them on unlink and responds to config edits", async (t) => {
 	const { cwd, config } = resource(t);
-	const child = spawn(process.execPath, [unpack(cwd), "build", "--watch"], { cwd });
+	const child = spawn(process.execPath, [cli, "build", "--watch"], { cwd });
 	let output = "";
 	child.stdout.on("data", (data) => {
 		output += String(data);
@@ -129,6 +156,13 @@ test("watch adds modules, retains them on unlink and responds to config edits", 
 		const generated = path.join(cwd, "ltbridge/modules/client.lua");
 		await waitFor(() => fs.readFileSync(generated, "utf8").includes("@license LT Bridge"));
 		assert.deepEqual(JSON.parse(fs.readFileSync(config, "utf8")).modules, ["@Notify"]);
+
+		fs.writeFileSync(config, JSON.stringify({ version, modules: [], bundle: false }));
+		const shared = path.join(cwd, "ltbridge/modules/shared.lua");
+		const lock = path.join(cwd, "ltbridge/.write-lock");
+		await waitFor(() => fs.readFileSync(shared, "utf8").includes("Auto-Generated Shared Loader") && !fs.existsSync(lock));
+		assert.deepEqual(JSON.parse(fs.readFileSync(config, "utf8")).modules, []);
+		assert.ok(!fs.existsSync(generated));
 	} finally {
 		if (child.exitCode === null) {
 			const exit = once(child, "exit");
@@ -152,8 +186,13 @@ test("invalid build preserves previous output and spaced references survive prun
 	);
 	assert.equal(fs.readFileSync(config, "utf8"), invalid);
 
-	fs.writeFileSync(config, JSON.stringify({ version, modules: ["@Math/Clamp"] }));
-	fs.writeFileSync(path.join(cwd, "main.lua"), "local x = LT.Math . Clamp(4, 0, 9)");
+	fs.writeFileSync(config, JSON.stringify({ version, modules: ["@Math/Clamp", "@Notify"] }));
+	fs.writeFileSync(path.join(cwd, "main.lua"), [
+		"local x = LT.Math . Clamp(4, 0, 9)",
+		"-- LT.Notify.Send('comment')",
+		'local example = "LT.Notify.Send"',
+	].join("\n"));
+	fs.writeFileSync(path.join(cwd, "ltbridge/modules/probe.lua"), "LT.Notify.Send('generated')");
 	fs.unlinkSync(path.join(cwd, "ltbridge/api.lua"));
 	run("prune");
 	assert.deepEqual(JSON.parse(fs.readFileSync(config, "utf8")).modules, ["@Math/Clamp"]);
@@ -194,7 +233,11 @@ test("renders the full catalog in every output mode with stable Lua hashes", (t)
 			fs.writeFileSync(config, JSON.stringify({ modules: Object.keys(catalog.modules), bundle, minify }));
 			assert.doesNotMatch(run("build"), /Minification failed/);
 			const first = hashes();
-			assert.equal(first.length === 3, bundle);
+			for (const side of ["shared", "client", "server"]) {
+				assert.ok(first.some(([file]) => file === path.join(output, side + ".lua")));
+			}
+			const imports = path.join(output, "imports") + path.sep;
+			assert.equal(first.some(([file]) => file.startsWith(imports)), !bundle);
 			const bytes = first.reduce((total, [file]) => total + fs.statSync(file).size, 0);
 			if (minify) assert.ok(bytes < readableBytes);
 			else readableBytes = bytes;

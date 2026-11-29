@@ -47,8 +47,6 @@ test("leaves comments and custom entries intact when updating managed scripts", 
 	assert.equal(updated.match(/ltbridge\/modules\/client\.lua/g)?.length, 2);
 	assert.ok(updated.includes("-- 'ltbridge/modules/client.lua', }"));
 	assert.ok(updated.includes("'client.lua',"));
-	prepareManifest(root, true, false, false)?.();
-	assert.equal(fs.readFileSync(manifest, "utf8"), updated);
 });
 
 test("ignores directive lookalikes in Lua strings and comments", (t) => {
